@@ -1,0 +1,13 @@
+
+dataset:
+  name: diabetes_130_hospitals
+  description: Historical hospital encounter dataset
+  source_format: csv
+
+source:
+  filename: diabetic_data.csv
+  encoding: utf-8
+
+profiling:
+  missing_value_markers:
+    - "?"

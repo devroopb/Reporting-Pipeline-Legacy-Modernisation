@@ -1,0 +1,8 @@
+
+pandas
+openpyxl
+SQLAlchemy
+PyYAML
+streamlit
+plotly
+pytest
