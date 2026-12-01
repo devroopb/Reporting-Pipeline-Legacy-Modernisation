@@ -1,31 +1,90 @@
 
+from io import StringIO
 from pathlib import Path
 
 import pandas as pd
 
 
 class CSVConnector:
-    """Generic CSV ingestion connector."""
+    ENCODINGS = ["utf-8-sig", "utf-8", "cp1252", "latin-1"]
 
-    def read(self, file_path: str) -> pd.DataFrame:
-        path = Path(file_path)
+    def read(self, source, filename=None):
+        dataframe, _ = self.read_with_metadata(source, filename)
+        return dataframe
 
-        if not path.exists():
-            raise FileNotFoundError(f"File not found: {path}")
+    def read_with_metadata(self, source, filename=None):
+        raw_bytes, source_name, source_kind = self._load_source(
+            source,
+            filename,
+        )
 
-        if path.suffix.lower() != ".csv":
-            raise ValueError(f"Unsupported file format: {path.suffix}")
+        if Path(source_name).suffix.lower() != ".csv":
+            raise ValueError("Only CSV files are currently supported.")
 
-        encodings = ["utf-8-sig", "utf-8", "cp1252", "latin-1"]
+        decoded_content = None
+        detected_encoding = None
 
-        for encoding in encodings:
+        for encoding in self.ENCODINGS:
             try:
-                return pd.read_csv(
-                    path,
-                    encoding=encoding,
-                    low_memory=False
-                )
+                decoded_content = raw_bytes.decode(encoding)
+                detected_encoding = encoding
+                break
             except UnicodeDecodeError:
                 continue
 
-        raise ValueError(f"Could not decode CSV file: {path}")
+        if decoded_content is None:
+            raise ValueError("Unable to decode the CSV file.")
+
+        dataframe = pd.read_csv(
+            StringIO(decoded_content),
+            low_memory=False,
+        )
+
+        metadata = {
+            "source_name": source_name,
+            "source_kind": source_kind,
+            "source_format": "CSV",
+            "encoding": detected_encoding,
+            "file_size_bytes": len(raw_bytes),
+        }
+
+        return dataframe, metadata
+
+    def _load_source(self, source, filename=None):
+        if isinstance(source, (str, Path)):
+            path = Path(source)
+
+            if not path.exists():
+                raise FileNotFoundError(f"File not found: {path}")
+
+            if not path.is_file():
+                raise ValueError(f"Not a file: {path}")
+
+            return path.read_bytes(), path.name, "filesystem"
+
+        source_name = (
+            filename
+            or getattr(source, "name", None)
+            or "uploaded_dataset.csv"
+        )
+
+        if hasattr(source, "getvalue"):
+            content = source.getvalue()
+        elif hasattr(source, "read"):
+            if hasattr(source, "seek"):
+                source.seek(0)
+
+            content = source.read()
+
+            if hasattr(source, "seek"):
+                source.seek(0)
+        else:
+            raise TypeError("Source must be a file path or file-like object.")
+
+        if isinstance(content, str):
+            content = content.encode("utf-8")
+
+        if not isinstance(content, bytes):
+            raise TypeError("CSV source must provide bytes or text.")
+
+        return content, str(source_name), "file_upload"

@@ -3,28 +3,42 @@ import pandas as pd
 
 
 class DataProfiler:
-    """Generic dataset profiling engine."""
+    """Generic, configuration-driven dataset profiler."""
 
-    def profile(self, dataframe: pd.DataFrame) -> dict:
+    def profile(
+        self,
+        dataframe: pd.DataFrame,
+        missing_value_markers: list = None
+    ) -> dict:
+
         if dataframe.empty:
             raise ValueError("Cannot profile an empty dataset.")
 
+        missing_value_markers = missing_value_markers or []
         column_profiles = {}
 
         for column in dataframe.columns:
-            series = dataframe[column]
+            series = dataframe[column].copy()
+
+            if missing_value_markers:
+                series = series.replace(
+                    missing_value_markers,
+                    pd.NA
+                )
+
             non_null = series.dropna()
 
             column_info = {
-                "data_type": str(series.dtype),
+                "data_type": str(dataframe[column].dtype),
                 "total_values": int(len(series)),
                 "missing_values": int(series.isna().sum()),
                 "missing_percentage": round(
                     float(series.isna().mean() * 100), 2
                 ),
-                "unique_values": int(series.nunique()),
+                "unique_values": int(non_null.nunique()),
                 "sample_values": [
-                    str(value) for value in non_null.head(5).tolist()
+                    str(value)
+                    for value in non_null.head(5).tolist()
                 ]
             }
 
@@ -49,5 +63,4 @@ class DataProfiler:
     def _safe_number(value):
         if pd.isna(value):
             return None
-
         return float(value)
