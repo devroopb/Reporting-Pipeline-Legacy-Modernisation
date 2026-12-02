@@ -6,4 +6,4 @@ __pycache__/
 .env
 logs/
 .DS_Store
-C:\Users\Anu Radha Banerjee\Desktop\Job Stuff\AI Career Projects\Reporting Pipeline Legacy Modernisation\data\raw\nasa_log_Jul95.log
+data/raw/nasa_log_Jul95.log
