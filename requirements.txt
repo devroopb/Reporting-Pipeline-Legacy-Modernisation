@@ -1,8 +1,11 @@
 
 pandas
 openpyxl
+xlrd
 SQLAlchemy
 PyYAML
 streamlit
 plotly
 pytest
+pyarrow
+dbfread

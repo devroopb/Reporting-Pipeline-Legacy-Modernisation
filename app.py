@@ -843,8 +843,8 @@ elif st.session_state["current_page"] == "Start New Pipeline Run":
     )
 
     st.info(
-        "Currently supported: CSV. Additional format connectors "
-        "will be implemented as part of the ingestion architecture expansion."
+        "Currently supported: CSV, TSV, TXT, XLSX, XLS, XLSM, JSON, JSONL, XML, "
+        "LOG, GZ, DAT, PARQUET, DBF"
     )
 
     upload_col, settings_col = st.columns([1.7, 1])
@@ -854,9 +854,9 @@ elif st.session_state["current_page"] == "Start New Pipeline Run":
         st.markdown("#### Source Dataset")
 
         uploaded_file = st.file_uploader(
-            "Choose a CSV dataset",
-            type=["csv"],
-            help="Upload a CSV file for automatic ingestion and profiling.",
+            "Upload legacy dataset",
+            type=["csv", "tsv", "txt", "xlsx", "xls", "xlsm", "json", "jsonl", "xml", "log", "gz", "dat","parquet", "dbf"],
+            help="Upload a legacy dataset for automatic ingestion and profiling.",
         )
 
         if uploaded_file is not None:
@@ -895,7 +895,7 @@ elif st.session_state["current_page"] == "Start New Pipeline Run":
 
     st.markdown("#### Processing")
 
-    process_col, reset_col = st.columns([1, 5])
+    process_col, reset_col = st.columns([3, 2])
 
     with process_col:
 
