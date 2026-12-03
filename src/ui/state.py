@@ -47,6 +47,7 @@ def clear_pipeline_results():
     st.session_state["schema_editor_version"] += 1
     st.session_state["last_schema_editor_signature"] = None
     st.session_state.pop("mapping_specification", None)
+    st.session_state.pop("transformation_result", None)
 
 
 def invalidate_mapping_approval():
@@ -57,12 +58,15 @@ def invalidate_mapping_approval():
 
 def get_stage_status():
     has_ingestion = st.session_state.get("pipeline_result") is not None
+    has_transformation = (
+        st.session_state.get("transformation_result") is not None
+    )
 
     return {
         "Ingestion": has_ingestion,
         "Data Profiling": has_ingestion,
         "Schema Mapping": st.session_state.get("mapping_approved", False),
-        "Transformation": False,
+        "Transformation": has_transformation,
         "Validation": False,
         "Database Migration": False,
     }
