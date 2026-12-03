@@ -1,9 +1,63 @@
-﻿import json
+﻿
+import json
 
 import streamlit as st
+import streamlit.components.v1 as components
 
 from src.pipeline.mapping.mapping_spec import MappingSpec
 from src.ui.components import render_header, render_next_stage_button
+from src.ui.state import (
+    set_stage_milestone,
+    request_autoscroll,
+    consume_autoscroll,
+)
+
+
+def _scroll_to_transformation_button():
+    components.html(
+        """
+        <script>
+            let attempts = 0;
+
+            function scrollToRunButton() {
+                try {
+                    const doc = window.parent.document;
+                    const buttons = Array.from(
+                        doc.querySelectorAll(
+                            '[data-testid="stButton"] button'
+                        )
+                    );
+
+                    const target = buttons.find(
+                        button =>
+                            button.innerText.trim() ===
+                            "Run Data Transformation"
+                    );
+
+                    if (target) {
+                        target.scrollIntoView({
+                            behavior: "smooth",
+                            block: "center"
+                        });
+                        return;
+                    }
+                } catch (error) {
+                    console.warn(
+                        "Transformation button autoscroll failed.",
+                        error
+                    );
+                }
+
+                if (++attempts < 25) {
+                    setTimeout(scrollToRunButton, 150);
+                }
+            }
+
+            setTimeout(scrollToRunButton, 200);
+        </script>
+        """,
+        height=0,
+    )
 
 
 def render():
@@ -17,10 +71,6 @@ def render():
         "Choose an approved specification from the previous stage or "
         "upload one generated during an earlier pipeline run."
     )
-
-    # -----------------------------------------------------
-    # Two ways to provide a mapping specification
-    # -----------------------------------------------------
 
     left_col, right_col = st.columns(2, gap="large")
 
@@ -48,10 +98,19 @@ def render():
                 st.session_state["active_transformation_specification"] = (
                     existing_specification
                 )
+
                 st.session_state["transformation_specification_source"] = (
                     "Schema Mapping"
                 )
+
                 st.session_state.pop("transformation_result", None)
+
+                set_stage_milestone(
+                    "Transformation",
+                    "specification_selected",
+                )
+
+                request_autoscroll("run_transformation")
 
                 st.rerun()
         else:
@@ -103,16 +162,19 @@ def render():
 
                     st.session_state.pop("transformation_result", None)
 
+                    set_stage_milestone(
+                        "Transformation",
+                        "specification_selected",
+                    )
+
+                    request_autoscroll("run_transformation")
+
                     st.rerun()
 
             except Exception as error:
                 st.error(
                     f"Could not load mapping specification: {error}"
                 )
-
-    # -----------------------------------------------------
-    # Selected specification
-    # -----------------------------------------------------
 
     specification = st.session_state.get(
         "active_transformation_specification"
@@ -137,7 +199,9 @@ def render():
         )
     )
 
-    source_columns = specification.get("source_columns", [])
+    source_columns = specification.get("source", {}).get(
+        "columns", []
+    )
     mappings = specification.get("mappings", [])
     target_schema = specification.get("target_schema", [])
 
@@ -166,17 +230,13 @@ def render():
     with st.expander("View complete JSON specification"):
         st.json(specification)
 
-    # -----------------------------------------------------
-    # Transformation engine
-    # -----------------------------------------------------
-
     st.divider()
     st.markdown("### Run Transformation")
 
     st.info(
-        "The transformation engine will apply the selected mapping "
+        "The transformation engine applies the selected mapping "
         "specification to the ingested dataset. Conversion issues and "
-        "unmapped source columns will be reported rather than silently "
+        "unmapped source columns are reported rather than silently "
         "discarded."
     )
 
@@ -197,12 +257,19 @@ def render():
         )
 
     else:
-        if st.button(
+        run_clicked = st.button(
             "Run Data Transformation",
             type="primary",
             use_container_width=True,
             key="run_data_transformation",
-        ):
+        )
+
+        # The specification has already rendered. Now scroll to the
+        # transformation button, without hiding or skipping the specification.
+        if consume_autoscroll("run_transformation"):
+            _scroll_to_transformation_button()
+
+        if run_clicked:
             try:
                 from src.pipeline.transformation.transformation_engine import (
                     TransformationEngine,
@@ -226,16 +293,19 @@ def render():
                     transformation_result
                 )
 
+                set_stage_milestone(
+                    "Transformation",
+                    "transformation_completed",
+                )
+
+                request_autoscroll("Validation")
+
                 st.success("Transformation completed.")
 
                 st.rerun()
 
             except Exception as error:
                 st.error(f"Transformation failed: {error}")
-
-    # -----------------------------------------------------
-    # Transformation results
-    # -----------------------------------------------------
 
     transformation_result = st.session_state.get(
         "transformation_result"
@@ -287,10 +357,6 @@ def render():
                     ]
                 )
 
-        # -------------------------------------------------
-        # Download transformed data
-        # -------------------------------------------------
-
         csv_data = output_dataframe.to_csv(
             index=False
         ).encode("utf-8")
@@ -317,10 +383,6 @@ def render():
                 mime="text/csv",
                 use_container_width=True,
             )
-
-        # -------------------------------------------------
-        # Continue to Validation
-        # -------------------------------------------------
 
         st.divider()
         st.markdown("### Next Stage")
