@@ -1,4 +1,3 @@
-
 from pathlib import Path
 
 from src.pipeline.connectors.csv_connector import CSVConnector
@@ -12,19 +11,23 @@ from src.pipeline.connectors.dbf_connector import DBFConnector
 
 
 class ConnectorRegistry:
-    """Maps file extensions to their ingestion connectors."""
+    """Resolves file extensions to their ingestion connectors."""
 
     def __init__(self):
         self._connectors = {}
 
+    @staticmethod
+    def _normalise_extension(extension):
+        extension = str(extension).strip().lower()
+
+        if not extension.startswith("."):
+            extension = f".{extension}"
+
+        return extension
+
     def register(self, extensions, connector):
         for extension in extensions:
-            normalized = extension.lower()
-
-            if not normalized.startswith("."):
-                normalized = f".{normalized}"
-
-            self._connectors[normalized] = connector
+            self._connectors[self._normalise_extension(extension)] = connector
 
     def get_connector(self, filename):
         extension = Path(filename).suffix.lower()
@@ -32,7 +35,6 @@ class ConnectorRegistry:
 
         if connector is None:
             supported = ", ".join(self.supported_extensions)
-
             raise ValueError(
                 f"Unsupported file format: {extension or 'unknown'}. "
                 f"Currently supported formats: {supported}"
@@ -42,50 +44,24 @@ class ConnectorRegistry:
 
     @property
     def supported_extensions(self):
-        return sorted(self._connectors.keys())
+        return sorted(self._connectors)
 
 
 def create_default_registry():
     registry = ConnectorRegistry()
 
-    registry.register(
-        [".csv", ".tsv", ".txt"],
-        CSVConnector(),
-    )
+    connector_groups = [
+        (["csv", "tsv", "txt"], CSVConnector()),
+        (["xlsx", "xls", "xlsm"], ExcelConnector()),
+        (["json", "jsonl"], JSONConnector()),
+        (["xml"], XMLConnector()),
+        (["log", "gz"], LogConnector()),
+        (["dat"], FixedWidthConnector()),
+        (["parquet"], ParquetConnector()),
+        (["dbf"], DBFConnector()),
+    ]
 
-    registry.register(
-        [".xlsx", ".xls", ".xlsm"],
-        ExcelConnector(),
-    )
-
-    registry.register(
-        [".json", ".jsonl"],
-        JSONConnector(),
-    )
-
-    registry.register(
-        [".xml"],
-        XMLConnector(),
-    )
-
-    registry.register(
-        [".log", ".gz"],
-        LogConnector(),
-    )
-
-    registry.register(
-        [".dat"],
-        FixedWidthConnector(),
-    )
-
-    registry.register(
-        [".parquet"],
-        ParquetConnector(),
-    )
-
-    registry.register(
-        [".dbf"],
-        DBFConnector(),
-    )
+    for extensions, connector in connector_groups:
+        registry.register(extensions, connector)
 
     return registry

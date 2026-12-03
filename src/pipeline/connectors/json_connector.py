@@ -1,15 +1,14 @@
-
 import json
-from io import StringIO
 from pathlib import Path
 
 import pandas as pd
 
 
 class JSONConnector:
-    """Reads JSON and JSON Lines datasets."""
+    """Read JSON and JSON Lines datasets."""
 
-    ENCODINGS = ["utf-8-sig", "utf-8", "cp1252", "latin-1"]
+    ENCODINGS = ("utf-8-sig", "utf-8", "cp1252", "latin-1")
+    SUPPORTED_EXTENSIONS = {".json", ".jsonl"}
 
     def read(self, source, filename=None):
         dataframe, _ = self.read_with_metadata(source, filename)
@@ -22,8 +21,10 @@ class JSONConnector:
 
         extension = Path(source_name).suffix.lower()
 
-        if extension not in {".json", ".jsonl"}:
-            raise ValueError(f"Unsupported JSON extension: {extension}")
+        if extension not in self.SUPPORTED_EXTENSIONS:
+            raise ValueError(
+                f"Unsupported JSON extension: {extension or 'unknown'}"
+            )
 
         content, encoding = self._decode(raw_bytes)
 
@@ -45,7 +46,8 @@ class JSONConnector:
 
         return dataframe, metadata
 
-    def _read_json(self, content):
+    @staticmethod
+    def _read_json(content):
         try:
             payload = json.loads(content)
         except json.JSONDecodeError as exc:
@@ -59,15 +61,15 @@ class JSONConnector:
             structure = "Top-level array"
 
         elif isinstance(payload, dict):
-            list_candidates = [
+            candidates = [
                 (key, value)
                 for key, value in payload.items()
                 if isinstance(value, list)
                 and all(isinstance(item, dict) for item in value)
             ]
 
-            if len(list_candidates) == 1:
-                key, records = list_candidates[0]
+            if len(candidates) == 1:
+                key, records = candidates[0]
                 structure = f"Nested record array: {key}"
             else:
                 records = [payload]
@@ -86,11 +88,10 @@ class JSONConnector:
                 "A tabular structure could not be inferred safely."
             )
 
-        dataframe = pd.json_normalize(records, sep=".")
+        return pd.json_normalize(records, sep="."), structure
 
-        return dataframe, structure
-
-    def _read_jsonl(self, content):
+    @staticmethod
+    def _read_jsonl(content):
         records = []
 
         for line_number, line in enumerate(content.splitlines(), start=1):
@@ -104,20 +105,21 @@ class JSONConnector:
                     f"Invalid JSONL record on line {line_number}: {exc.msg}"
                 ) from exc
 
-            if isinstance(record, dict):
-                records.append(record)
-            else:
-                records.append({"value": record})
+            records.append(
+                record if isinstance(record, dict) else {"value": record}
+            )
 
         if not records:
             raise ValueError("The JSONL file contains no records.")
 
-        dataframe = pd.json_normalize(records, sep=".")
+        return (
+            pd.json_normalize(records, sep="."),
+            "One JSON object per line",
+        )
 
-        return dataframe, "One JSON object per line"
-
-    def _decode(self, raw_bytes):
-        for encoding in self.ENCODINGS:
+    @classmethod
+    def _decode(cls, raw_bytes):
+        for encoding in cls.ENCODINGS:
             try:
                 return raw_bytes.decode(encoding), encoding
             except UnicodeDecodeError:
@@ -125,7 +127,8 @@ class JSONConnector:
 
         raise ValueError("Unable to decode the JSON file.")
 
-    def _load_source(self, source, filename=None):
+    @staticmethod
+    def _load_source(source, filename=None):
         if isinstance(source, (str, Path)):
             path = Path(source)
 
@@ -145,6 +148,7 @@ class JSONConnector:
 
         if hasattr(source, "getvalue"):
             content = source.getvalue()
+
         elif hasattr(source, "read"):
             if hasattr(source, "seek"):
                 source.seek(0)
@@ -153,6 +157,7 @@ class JSONConnector:
 
             if hasattr(source, "seek"):
                 source.seek(0)
+
         else:
             raise TypeError(
                 "Source must be a file path or file-like object."

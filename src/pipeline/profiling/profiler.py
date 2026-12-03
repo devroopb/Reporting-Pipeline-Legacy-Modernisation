@@ -1,38 +1,31 @@
+from typing import Any
 
 import pandas as pd
 
 
 class DataProfiler:
-    """Generic profiler supporting scalar and nested dataset values."""
+    """Profile tabular datasets, including columns containing nested values."""
 
     def profile(
         self,
         dataframe: pd.DataFrame,
-        missing_value_markers: list = None
+        missing_value_markers: list | None = None,
     ) -> dict:
-
         if dataframe.empty:
             raise ValueError("Cannot profile an empty dataset.")
 
-        missing_value_markers = missing_value_markers or []
+        markers = missing_value_markers or []
         column_profiles = {}
 
         for column in dataframe.columns:
             series = dataframe[column].copy()
 
-            if missing_value_markers:
+            if markers:
                 series = series.map(
-                    lambda value: self._replace_marker(
-                        value, missing_value_markers
-                    )
+                    lambda value: self._replace_marker(value, markers)
                 )
 
             non_null = series.dropna()
-
-            unique_count = len({
-                self._canonical_value(value)
-                for value in non_null
-            })
 
             column_info = {
                 "data_type": str(dataframe[column].dtype),
@@ -41,11 +34,13 @@ class DataProfiler:
                 "missing_percentage": round(
                     float(series.isna().mean() * 100), 2
                 ),
-                "unique_values": unique_count,
+                "unique_values": len({
+                    self._canonical_value(value)
+                    for value in non_null
+                }),
                 "sample_values": [
-                    str(value)
-                    for value in non_null.head(5).tolist()
-                ]
+                    str(value) for value in non_null.head(5)
+                ],
             }
 
             if pd.api.types.is_numeric_dtype(series):
@@ -53,7 +48,7 @@ class DataProfiler:
                     "minimum": self._safe_number(series.min()),
                     "maximum": self._safe_number(series.max()),
                     "mean": self._safe_number(series.mean()),
-                    "median": self._safe_number(series.median())
+                    "median": self._safe_number(series.median()),
                 }
 
             column_profiles[str(column)] = column_info
@@ -62,11 +57,11 @@ class DataProfiler:
             "record_count": int(len(dataframe)),
             "column_count": int(len(dataframe.columns)),
             "duplicate_rows": self._count_duplicate_rows(dataframe),
-            "columns": column_profiles
+            "columns": column_profiles,
         }
 
     @staticmethod
-    def _replace_marker(value, markers):
+    def _replace_marker(value: Any, markers: list):
         if isinstance(value, (list, tuple, dict, set)):
             return value
 
@@ -81,39 +76,35 @@ class DataProfiler:
 
     @classmethod
     def _canonical_value(cls, value):
-        """Convert nested values into hashable representations."""
+        """Convert values into hashable representations for comparison."""
 
         if value is None or value is pd.NA:
             return ("missing",)
 
         if isinstance(value, dict):
-            items = [
+            items = (
                 (
                     cls._canonical_value(key),
-                    cls._canonical_value(item)
+                    cls._canonical_value(item),
                 )
                 for key, item in value.items()
-            ]
-
+            )
             return ("dict", tuple(sorted(items, key=repr)))
 
         if isinstance(value, (list, tuple)):
             return (
                 type(value).__name__,
-                tuple(cls._canonical_value(item) for item in value)
+                tuple(cls._canonical_value(item) for item in value),
             )
 
         if isinstance(value, set):
-            items = [
-                cls._canonical_value(item)
-                for item in value
-            ]
-
+            items = (
+                cls._canonical_value(item) for item in value
+            )
             return ("set", tuple(sorted(items, key=repr)))
 
         try:
             missing = pd.isna(value)
-
             if not hasattr(missing, "__len__") and bool(missing):
                 return ("missing",)
         except (TypeError, ValueError):
@@ -132,8 +123,7 @@ class DataProfiler:
 
         for row in dataframe.itertuples(index=False, name=None):
             row_key = tuple(
-                cls._canonical_value(value)
-                for value in row
+                cls._canonical_value(value) for value in row
             )
 
             if row_key in seen:

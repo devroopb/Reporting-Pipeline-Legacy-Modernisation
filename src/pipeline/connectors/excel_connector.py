@@ -1,4 +1,3 @@
-
 from io import BytesIO
 from pathlib import Path
 
@@ -6,7 +5,7 @@ import pandas as pd
 
 
 class ExcelConnector:
-    """Reads legacy and modern Excel workbooks."""
+    """Read legacy and modern Excel workbooks."""
 
     SUPPORTED_EXTENSIONS = {".xlsx", ".xls", ".xlsm"}
 
@@ -16,29 +15,29 @@ class ExcelConnector:
 
     def read_with_metadata(self, source, filename=None):
         raw_bytes, source_name, source_kind = self._load_source(
-            source,
-            filename,
+            source, filename
         )
 
         extension = Path(source_name).suffix.lower()
 
         if extension not in self.SUPPORTED_EXTENSIONS:
             raise ValueError(
-                f"Unsupported spreadsheet extension: {extension}"
+                f"Unsupported spreadsheet extension: {extension or 'unknown'}"
             )
 
-        workbook = pd.ExcelFile(BytesIO(raw_bytes))
-        sheet_names = workbook.sheet_names
+        with pd.ExcelFile(BytesIO(raw_bytes)) as workbook:
+            sheet_names = workbook.sheet_names
 
-        if not sheet_names:
-            raise ValueError("The Excel workbook contains no worksheets.")
+            if not sheet_names:
+                raise ValueError(
+                    "The Excel workbook contains no worksheets."
+                )
 
-        selected_sheet = sheet_names[0]
-
-        dataframe = pd.read_excel(
-            workbook,
-            sheet_name=selected_sheet,
-        )
+            selected_sheet = sheet_names[0]
+            dataframe = pd.read_excel(
+                workbook,
+                sheet_name=selected_sheet,
+            )
 
         metadata = {
             "source_name": source_name,
@@ -51,7 +50,8 @@ class ExcelConnector:
 
         return dataframe, metadata
 
-    def _load_source(self, source, filename=None):
+    @staticmethod
+    def _load_source(source, filename=None):
         if isinstance(source, (str, Path)):
             path = Path(source)
 
@@ -71,6 +71,7 @@ class ExcelConnector:
 
         if hasattr(source, "getvalue"):
             content = source.getvalue()
+
         elif hasattr(source, "read"):
             if hasattr(source, "seek"):
                 source.seek(0)
@@ -79,6 +80,7 @@ class ExcelConnector:
 
             if hasattr(source, "seek"):
                 source.seek(0)
+
         else:
             raise TypeError(
                 "Source must be a file path or file-like object."

@@ -1,4 +1,3 @@
-
 import csv
 from io import StringIO
 from pathlib import Path
@@ -7,10 +6,11 @@ import pandas as pd
 
 
 class CSVConnector:
-    """Reads CSV, TSV and delimited TXT files."""
+    """Read CSV, TSV and delimited TXT files."""
 
-    ENCODINGS = ["utf-8-sig", "utf-8", "cp1252", "latin-1"]
-    DELIMITERS = [",", "\t", ";", "|"]
+    ENCODINGS = ("utf-8-sig", "utf-8", "cp1252", "latin-1")
+    DELIMITERS = (",", "\t", ";", "|")
+    SUPPORTED_EXTENSIONS = {".csv", ".tsv", ".txt"}
 
     def read(self, source, filename=None):
         dataframe, _ = self.read_with_metadata(source, filename)
@@ -18,25 +18,21 @@ class CSVConnector:
 
     def read_with_metadata(self, source, filename=None):
         raw_bytes, source_name, source_kind = self._load_source(
-            source,
-            filename,
+            source, filename
         )
 
         extension = Path(source_name).suffix.lower()
 
-        if extension not in {".csv", ".tsv", ".txt"}:
+        if extension not in self.SUPPORTED_EXTENSIONS:
             raise ValueError(
-                f"Unsupported delimited file extension: {extension}"
+                f"Unsupported delimited file extension: {extension or 'unknown'}"
             )
 
-        decoded_content, encoding = self._decode(raw_bytes)
-        delimiter = self._detect_delimiter(
-            decoded_content,
-            extension,
-        )
+        content, encoding = self._decode(raw_bytes)
+        delimiter = self._detect_delimiter(content, extension)
 
         dataframe = pd.read_csv(
-            StringIO(decoded_content),
+            StringIO(content),
             sep=delimiter,
             low_memory=False,
         )
@@ -52,8 +48,9 @@ class CSVConnector:
 
         return dataframe, metadata
 
-    def _decode(self, raw_bytes):
-        for encoding in self.ENCODINGS:
+    @classmethod
+    def _decode(cls, raw_bytes):
+        for encoding in cls.ENCODINGS:
             try:
                 return raw_bytes.decode(encoding), encoding
             except UnicodeDecodeError:
@@ -61,18 +58,18 @@ class CSVConnector:
 
         raise ValueError("Unable to decode the uploaded text file.")
 
-    def _detect_delimiter(self, content, extension):
+    @classmethod
+    def _detect_delimiter(cls, content, extension):
         if extension == ".tsv":
             return "\t"
 
-        sample = content[:65536]
-
         try:
             dialect = csv.Sniffer().sniff(
-                sample,
-                delimiters="".join(self.DELIMITERS),
+                content[:65536],
+                delimiters="".join(cls.DELIMITERS),
             )
             return dialect.delimiter
+
         except csv.Error:
             if extension == ".csv":
                 return ","
@@ -84,15 +81,15 @@ class CSVConnector:
 
     @staticmethod
     def _delimiter_name(delimiter):
-        names = {
+        return {
             ",": "Comma",
             "\t": "Tab",
             ";": "Semicolon",
             "|": "Pipe",
-        }
-        return names.get(delimiter, delimiter)
+        }.get(delimiter, delimiter)
 
-    def _load_source(self, source, filename=None):
+    @staticmethod
+    def _load_source(source, filename=None):
         if isinstance(source, (str, Path)):
             path = Path(source)
 
@@ -112,6 +109,7 @@ class CSVConnector:
 
         if hasattr(source, "getvalue"):
             content = source.getvalue()
+
         elif hasattr(source, "read"):
             if hasattr(source, "seek"):
                 source.seek(0)
@@ -120,6 +118,7 @@ class CSVConnector:
 
             if hasattr(source, "seek"):
                 source.seek(0)
+
         else:
             raise TypeError(
                 "Source must be a file path or file-like object."
