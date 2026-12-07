@@ -1,8 +1,8 @@
-﻿
 import streamlit as st
 import streamlit.components.v1 as components
 
 from src.pipeline.core.ingestion_engine import IngestionEngine
+from src.pipeline.core.boundary_checks import BoundaryCheckError
 from src.ui.components import (
     render_header,
     render_panel,
@@ -27,12 +27,8 @@ def scroll_to_ingestion_button():
                 const button = [...doc.querySelectorAll(
                     '[data-testid="stButton"] button'
                 )].find(b => b.innerText.trim() === "Run Ingestion");
-
                 if (button) {
-                    button.scrollIntoView({
-                        behavior: "smooth",
-                        block: "center"
-                    });
+                    button.scrollIntoView({behavior: "smooth", block: "center"});
                 } else if (++attempts < 25) {
                     setTimeout(scrollToButton, 150);
                 }
@@ -44,6 +40,43 @@ def scroll_to_ingestion_button():
     )
 
 
+def _render_boundary_check(report):
+    st.markdown("### Quick Ingestion Checks")
+    if report.get("status") == "passed":
+        st.success(
+            "The ingestion boundary check passed. Dataset structure and "
+            "basic source contracts are valid."
+        )
+    else:
+        st.error("The ingestion boundary check failed.")
+
+    col1, col2, col3 = st.columns(3)
+    col1.metric("Rows checked", f"{report.get('row_count', 0):,}")
+    col2.metric("Columns checked", f"{report.get('column_count', 0):,}")
+    col3.metric("Warnings", f"{report.get('warning_count', 0):,}")
+
+    warnings = report.get("warnings", [])
+    if warnings:
+        with st.expander("Review ingestion warnings", expanded=True):
+            for warning in warnings:
+                st.warning(warning)
+    else:
+        st.caption("No structural or high-null-rate warnings were identified.")
+
+    with st.expander("Column types and null rates"):
+        import pandas as pd
+
+        details = pd.DataFrame([
+            {
+                "Column": column,
+                "Inferred type": report.get("dtypes", {}).get(column, "unknown"),
+                "Null rate": report.get("null_rates", {}).get(column, 0.0),
+            }
+            for column in report.get("columns", [])
+        ])
+        st.dataframe(details, use_container_width=True, hide_index=True)
+
+
 def render():
     render_header(
         "Dataset Ingestion",
@@ -52,9 +85,9 @@ def render():
     )
 
     st.markdown(
-        "Select a source file to begin a pipeline run. The ingestion "
-        "engine detects the file format and uses the appropriate "
-        "modular connector to load the dataset."
+        "Select a source file to begin a pipeline run. The ingestion engine "
+        "detects the file format, performs quick structural checks, and then "
+        "generates the dataset profile."
     )
     st.info(
         "Supported formats: CSV, TSV, TXT, XLSX, XLS, XLSM, JSON, JSONL, "
@@ -79,7 +112,6 @@ def render():
             set_stage_milestone("Ingestion", "file_selected")
             st.success(f"Selected: {uploaded_file.name}")
             st.caption(f"File size: {uploaded_file.size:,} bytes")
-
             upload_signature = (
                 uploaded_file.name,
                 uploaded_file.size,
@@ -107,13 +139,11 @@ def render():
             if marker.strip()
         ]
         st.caption(
-            "These settings affect profiling only. "
-            "The raw source remains unchanged."
+            "These settings affect profiling only. The raw source remains unchanged."
         )
 
     st.divider()
     process_col, reset_col = st.columns([3, 2])
-
     with process_col:
         process_clicked = st.button(
             "Run Ingestion",
@@ -121,7 +151,6 @@ def render():
             disabled=uploaded_file is None,
             use_container_width=True,
         )
-
     with reset_col:
         st.button(
             "Clear Results",
@@ -136,7 +165,7 @@ def render():
         clear_pipeline_results()
         try:
             engine = IngestionEngine()
-            with st.spinner("Reading source file and generating dataset profile..."):
+            with st.spinner("Checking source structure and generating dataset profile..."):
                 uploaded_file.seek(0)
                 result = engine.ingest(
                     uploaded_file,
@@ -151,6 +180,10 @@ def render():
             request_autoscroll("Data Profiling")
             st.success("Ingestion completed successfully.")
 
+        except BoundaryCheckError as error:
+            st.error(f"Source failed the quick ingestion check: {error}")
+            if error.report:
+                _render_boundary_check(error.report)
         except Exception as error:
             st.error(f"Dataset ingestion failed: {error}")
 
@@ -186,5 +219,10 @@ def render():
                 f"Ingested UTC: {metadata.get('ingested_at_utc', 'Unknown')}",
             ],
         )
+
+    boundary_report = result.get("boundary_check")
+    if boundary_report:
+        st.divider()
+        _render_boundary_check(boundary_report)
 
     render_next_stage_button("Continue to Data Profiling →", "Data Profiling")

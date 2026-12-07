@@ -12,8 +12,8 @@ class TransformationEngine:
     """
     Applies an approved mapping specification to a source DataFrame.
 
-    The engine is independent of Streamlit and can be reused by
-    other applications.
+    Uses vectorised Pandas operations for common data types to improve
+    performance on large datasets.
 
     Conversion failures are recorded instead of silently dropping
     records. Unmapped source columns and their original values are
@@ -48,10 +48,7 @@ class TransformationEngine:
         target_names = set()
         mapping_by_target = {}
 
-        # -------------------------------------------------
-        # Validate target schema
-        # -------------------------------------------------
-
+        # Validate target schema.
         for field in target_schema:
             if not isinstance(field, dict):
                 raise TransformationError(
@@ -75,10 +72,7 @@ class TransformationEngine:
 
             target_names.add(name)
 
-        # -------------------------------------------------
-        # Validate mappings
-        # -------------------------------------------------
-
+        # Validate mappings.
         mapped_sources = set()
 
         for mapping in mappings:
@@ -121,12 +115,10 @@ class TransformationEngine:
             mapped_sources.add(source)
             mapping_by_target[target] = source
 
-        # -------------------------------------------------
-        # Build output without modifying the source
-        # -------------------------------------------------
-
-        output = pd.DataFrame(index=dataframe.index)
-        errors = []
+        # Build output columns independently, then construct the
+        # DataFrame once instead of repeatedly inserting columns.
+        output_columns = {}
+        error_frames = []
 
         for field in target_schema:
             target_name = str(field["name"])
@@ -136,63 +128,46 @@ class TransformationEngine:
             source_name = mapping_by_target.get(target_name)
 
             if source_name is None:
-                output[target_name] = pd.Series(
+                output_columns[target_name] = pd.Series(
                     pd.NA,
                     index=dataframe.index,
                     dtype="object",
                 )
 
-                if not nullable:
-                    for row_index in dataframe.index:
-                        errors.append({
-                            "row_index": row_index,
-                            "source_column": None,
-                            "target_field": target_name,
-                            "original_value": None,
-                            "error": "Required target field has no source mapping.",
-                        })
+                if not nullable and len(dataframe):
+                    error_frames.append(
+                        self._build_error_frame(
+                            dataframe.index,
+                            target_name,
+                            None,
+                            None,
+                            "Required target field has no source mapping.",
+                        )
+                    )
 
                 continue
 
-            converted_values = []
+            source_series = dataframe[source_name]
 
-            for row_index, original_value in dataframe[
-                source_name
-            ].items():
-
-                try:
-                    converted_value = self._convert_value(
-                        original_value,
-                        data_type,
-                    )
-
-                    if self._is_missing(converted_value) and not nullable:
-                        raise ValueError(
-                            "Required field cannot contain a missing value."
-                        )
-
-                    converted_values.append(converted_value)
-
-                except Exception as error:
-                    converted_values.append(pd.NA)
-
-                    errors.append({
-                        "row_index": row_index,
-                        "source_column": source_name,
-                        "target_field": target_name,
-                        "original_value": original_value,
-                        "error": str(error),
-                    })
-
-            output[target_name] = pd.Series(
-                converted_values,
-                index=dataframe.index,
+            converted, errors = self._convert_series(
+                source_series,
+                data_type,
+                nullable,
+                source_name,
+                target_name,
             )
 
-        # -------------------------------------------------
-        # Preserve unmapped source data
-        # -------------------------------------------------
+            output_columns[target_name] = converted
 
+            if not errors.empty:
+                error_frames.append(errors)
+
+        output = pd.DataFrame(
+            output_columns,
+            index=dataframe.index,
+        )
+
+        # Preserve unmapped source data.
         unmapped_columns = [
             column
             for column in dataframe.columns
@@ -201,20 +176,21 @@ class TransformationEngine:
 
         unmapped_data = dataframe[unmapped_columns].copy()
 
-        # -------------------------------------------------
-        # Summary and results
-        # -------------------------------------------------
-
-        error_dataframe = pd.DataFrame(
-            errors,
-            columns=[
-                "row_index",
-                "source_column",
-                "target_field",
-                "original_value",
-                "error",
-            ],
-        )
+        if error_frames:
+            error_dataframe = pd.concat(
+                error_frames,
+                ignore_index=True,
+            )
+        else:
+            error_dataframe = pd.DataFrame(
+                columns=[
+                    "row_index",
+                    "source_column",
+                    "target_field",
+                    "original_value",
+                    "error",
+                ]
+            )
 
         return {
             "dataframe": output,
@@ -224,85 +200,222 @@ class TransformationEngine:
             "summary": {
                 "record_count": len(output),
                 "column_count": len(output.columns),
-                "conversion_error_count": len(errors),
+                "conversion_error_count": len(error_dataframe),
                 "unmapped_column_count": len(unmapped_columns),
                 "source_record_count": len(dataframe),
             },
         }
 
-    @staticmethod
-    def _is_missing(value):
-        if value is None or value is pd.NA:
-            return True
+    def _convert_series(
+        self,
+        series,
+        data_type,
+        nullable,
+        source_name,
+        target_name,
+    ):
+        """
+        Convert a complete column using vectorised operations where
+        possible. Only failed or invalid values are processed individually.
+        """
+
+        missing = series.isna()
 
         try:
-            result = pd.isna(value)
-            return bool(result)
-        except (TypeError, ValueError):
-            return False
+            if data_type in ("string", "str", "text"):
+                converted = series.astype("string")
 
-    def _convert_value(self, value, data_type):
-        if self._is_missing(value):
-            return pd.NA
-
-        if data_type in ("string", "str", "text"):
-            return str(value)
-
-        if data_type in ("integer", "int"):
-            numeric = pd.to_numeric(value, errors="raise")
-
-            if float(numeric) != int(float(numeric)):
-                raise ValueError(
-                    f"Cannot convert {value!r} to an integer without losing precision."
+            elif data_type in ("integer", "int"):
+                numeric = pd.to_numeric(
+                    series,
+                    errors="coerce",
                 )
 
-            return int(numeric)
+                numeric_values = numeric.to_numpy(
+                    dtype="float64",
+                    na_value=float("nan"),
+                )
 
-        if data_type in ("float", "double"):
-            return float(pd.to_numeric(value, errors="raise"))
+                invalid = (
+                    numeric.notna()
+                    & (
+                        ~pd.Series(
+                            numeric_values,
+                            index=series.index,
+                        ).map(
+                            lambda value: (
+                                pd.isna(value)
+                                or value.is_integer()
+                            )
+                        )
+                    )
+                )
 
-        if data_type in ("decimal", "numeric"):
+                converted = numeric.mask(invalid, pd.NA)
+
+                # Nullable integer dtype avoids converting missing
+                # values into floating-point numbers.
+                converted = converted.astype("Int64")
+
+            elif data_type in ("float", "double"):
+                converted = pd.to_numeric(
+                    series,
+                    errors="coerce",
+                ).astype("Float64")
+
+            elif data_type in ("boolean", "bool"):
+                converted, invalid = self._convert_boolean_series(
+                    series
+                )
+
+            elif data_type in ("date", "datetime", "timestamp"):
+                converted = pd.to_datetime(
+                    series,
+                    errors="coerce",
+                )
+
+                if data_type == "date":
+                    converted = converted.dt.date
+
+            elif data_type in ("decimal", "numeric"):
+                converted = self._convert_decimal_series(series)
+
+            else:
+                raise ValueError(
+                    f"Unsupported target data type: {data_type}"
+                )
+
+            if data_type not in ("boolean", "bool"):
+                invalid = converted.isna() & ~missing
+
+            if not nullable:
+                invalid = invalid | converted.isna()
+
+            errors = self._build_conversion_errors(
+                series,
+                invalid,
+                source_name,
+                target_name,
+                nullable,
+            )
+
+            converted = converted.mask(invalid, pd.NA)
+
+            return converted, errors
+
+        except Exception as error:
+            # Preserve the original error-reporting behaviour for
+            # unexpected column-level conversion failures.
+            raise TransformationError(
+                f"Could not transform '{source_name}' into "
+                f"'{target_name}': {error}"
+            ) from error
+
+    @staticmethod
+    def _convert_boolean_series(series):
+        normalised = series.astype("string").str.strip().str.lower()
+
+        true_values = {"true", "1", "yes", "y"}
+        false_values = {"false", "0", "no", "n"}
+
+        converted = pd.Series(
+            pd.NA,
+            index=series.index,
+            dtype="boolean",
+        )
+
+        converted.loc[normalised.isin(true_values)] = True
+        converted.loc[normalised.isin(false_values)] = False
+
+        # Preserve actual boolean and numeric source values.
+        converted.loc[series.map(
+            lambda value: isinstance(value, bool) and value
+        )] = True
+
+        converted.loc[series.map(
+            lambda value: isinstance(value, bool) and not value
+        )] = False
+
+        invalid = series.notna() & converted.isna()
+
+        return converted, invalid
+
+    @staticmethod
+    def _convert_decimal_series(series):
+        """
+        Decimal conversion is not natively vectorised in Pandas.
+        Keep the conversion isolated to this data type.
+        """
+        def convert(value):
+            if pd.isna(value):
+                return pd.NA
+
             try:
                 return Decimal(str(value))
             except (InvalidOperation, ValueError):
-                raise ValueError(
-                    f"Cannot convert {value!r} to a decimal."
+                return pd.NA
+
+        return series.map(convert)
+
+    @staticmethod
+    def _build_conversion_errors(
+        series,
+        invalid,
+        source_name,
+        target_name,
+        nullable,
+    ):
+        positions = invalid[invalid].index
+
+        if len(positions) == 0:
+            return pd.DataFrame(
+                columns=[
+                    "row_index",
+                    "source_column",
+                    "target_field",
+                    "original_value",
+                    "error",
+                ]
+            )
+
+        original_values = series.loc[positions]
+
+        error_messages = []
+
+        for value in original_values:
+            if pd.isna(value):
+                message = (
+                    "Required field cannot contain a missing value."
+                    if not nullable
+                    else "Value could not be converted."
+                )
+            else:
+                message = (
+                    f"Cannot convert {value!r} to {target_name}."
                 )
 
-        if data_type in ("boolean", "bool"):
-            if isinstance(value, bool):
-                return value
+            error_messages.append(message)
 
-            if isinstance(value, (int, float)) and value in (0, 1):
-                return bool(value)
+        return pd.DataFrame({
+            "row_index": positions,
+            "source_column": source_name,
+            "target_field": target_name,
+            "original_value": original_values.to_numpy(),
+            "error": error_messages,
+        })
 
-            normalised = str(value).strip().lower()
-
-            true_values = {"true", "1", "yes", "y"}
-            false_values = {"false", "0", "no", "n"}
-
-            if normalised in true_values:
-                return True
-
-            if normalised in false_values:
-                return False
-
-            raise ValueError(
-                f"Cannot interpret {value!r} as a boolean."
-            )
-
-        if data_type == "date":
-            return pd.to_datetime(
-                value,
-                errors="raise",
-            ).date()
-
-        if data_type in ("datetime", "timestamp"):
-            return pd.to_datetime(
-                value,
-                errors="raise",
-            )
-
-        raise ValueError(
-            f"Unsupported target data type: {data_type}"
-        )
+    @staticmethod
+    def _build_error_frame(
+        index,
+        target_name,
+        source_name,
+        original_value,
+        message,
+    ):
+        return pd.DataFrame({
+            "row_index": index,
+            "source_column": source_name,
+            "target_field": target_name,
+            "original_value": original_value,
+            "error": message,
+        })

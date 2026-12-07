@@ -1,3 +1,4 @@
+
 from typing import Any
 
 import pandas as pd
@@ -18,26 +19,25 @@ class DataProfiler:
         column_profiles = {}
 
         for column in dataframe.columns:
-            series = dataframe[column].copy()
+            # Avoid copying every column when no additional markers
+            # need to be interpreted as missing.
+            series = dataframe[column]
 
             if markers:
-                series = series.map(
-                    lambda value: self._replace_marker(value, markers)
-                )
+                series = self._apply_missing_markers(series, markers)
 
+            missing_count = int(series.isna().sum())
             non_null = series.dropna()
 
             column_info = {
                 "data_type": str(dataframe[column].dtype),
-                "total_values": int(len(series)),
-                "missing_values": int(series.isna().sum()),
+                "total_values": len(series),
+                "missing_values": missing_count,
                 "missing_percentage": round(
-                    float(series.isna().mean() * 100), 2
+                    missing_count / len(series) * 100,
+                    2,
                 ),
-                "unique_values": len({
-                    self._canonical_value(value)
-                    for value in non_null
-                }),
+                "unique_values": self._count_unique_values(non_null),
                 "sample_values": [
                     str(value) for value in non_null.head(5)
                 ],
@@ -59,6 +59,39 @@ class DataProfiler:
             "duplicate_rows": self._count_duplicate_rows(dataframe),
             "columns": column_profiles,
         }
+
+    @classmethod
+    def _apply_missing_markers(cls, series: pd.Series, markers: list):
+        """Apply additional missing markers using vectorised operations."""
+
+        try:
+            marker_mask = series.isin(markers)
+
+            if marker_mask.any():
+                return series.mask(marker_mask)
+
+            return series
+
+        except (TypeError, ValueError):
+            # Preserve support for nested or unhashable values.
+            return series.map(
+                lambda value: cls._replace_marker(value, markers)
+            )
+
+    @classmethod
+    def _count_unique_values(cls, series: pd.Series) -> int:
+        """Use Pandas' optimised distinct counting where possible."""
+
+        try:
+            return int(series.nunique(dropna=True))
+
+        except (TypeError, ValueError):
+            # Fallback for columns containing lists, dictionaries,
+            # sets, or other unhashable values.
+            return len({
+                cls._canonical_value(value)
+                for value in series
+            })
 
     @staticmethod
     def _replace_marker(value: Any, markers: list):
@@ -117,24 +150,32 @@ class DataProfiler:
             return (type(value).__name__, repr(value))
 
     @classmethod
-    def _count_duplicate_rows(cls, dataframe):
-        seen = set()
-        duplicate_count = 0
+    def _count_duplicate_rows(cls, dataframe: pd.DataFrame) -> int:
+        """Count duplicate rows using Pandas' optimised implementation."""
 
-        for row in dataframe.itertuples(index=False, name=None):
-            row_key = tuple(
-                cls._canonical_value(value) for value in row
-            )
+        try:
+            return int(dataframe.duplicated().sum())
 
-            if row_key in seen:
-                duplicate_count += 1
-            else:
-                seen.add(row_key)
+        except (TypeError, ValueError):
+            # Retain support for dataframes containing nested values.
+            seen = set()
+            duplicate_count = 0
 
-        return duplicate_count
+            for row in dataframe.itertuples(index=False, name=None):
+                row_key = tuple(
+                    cls._canonical_value(value) for value in row
+                )
+
+                if row_key in seen:
+                    duplicate_count += 1
+                else:
+                    seen.add(row_key)
+
+            return duplicate_count
 
     @staticmethod
     def _safe_number(value):
         if pd.isna(value):
             return None
+
         return float(value)

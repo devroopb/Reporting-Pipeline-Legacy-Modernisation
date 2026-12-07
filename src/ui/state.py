@@ -1,4 +1,4 @@
-﻿
+
 import streamlit as st
 
 
@@ -178,6 +178,10 @@ def clear_pipeline_results():
         "transformation_specification_source",
         "ai_mapping_suggestions",
         "validation_result",
+        "validation_saved_files",
+        "ai_validation_analysis",
+        "approved_ai_rule_ids",
+        "approved_ai_rule_labels",
         "migration_result",
     ]:
         st.session_state.pop(key, None)
