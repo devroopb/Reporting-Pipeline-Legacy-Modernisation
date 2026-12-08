@@ -41,5 +41,5 @@ pages.get(st.session_state["current_page"], overview).render()
 
 st.divider()
 st.caption(
-    "Reporting Pipeline | Legacy Data Modernisation | Development Version"
+    "Reporting Pipeline | Legacy Data Modernisation"
 )

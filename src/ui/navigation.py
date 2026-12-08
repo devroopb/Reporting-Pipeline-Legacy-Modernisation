@@ -160,7 +160,6 @@ def render_sidebar():
         st.divider()
         st.caption("Reporting Pipeline")
         st.caption("Legacy Data Modernisation")
-        st.caption("Development build")
 
 
 def _start_new_run():

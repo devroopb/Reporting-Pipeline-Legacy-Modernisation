@@ -17,12 +17,14 @@ class MigrationEngine:
     """
     Executes deterministic, database-agnostic migrations.
 
-    Records are inserted in batches for performance. If a batch fails,
-    it is rolled back and retried record by record so individual failures
-    can be identified without losing valid records.
+    Records are processed in batches without materialising the
+    entire source DataFrame into Python objects.
+
+    Failed batches are rolled back and retried individually so
+    record-level failures can be identified.
     """
 
-    def __init__(self, batch_size: int = 500):
+    def __init__(self, batch_size: int = 5000):
         if not isinstance(batch_size, int) or batch_size < 1:
             raise ValueError("Batch size must be a positive integer.")
 
@@ -46,9 +48,7 @@ class MigrationEngine:
     def _savepoint(connection, connector, name: str) -> None:
         """Create a savepoint using dialect-specific syntax."""
 
-        dialect = connector.dialect
-
-        if dialect == "sqlserver":
+        if connector.dialect == "sqlserver":
             sql = f"SAVE TRANSACTION {name}"
         else:
             sql = f"SAVEPOINT {name}"
@@ -59,11 +59,9 @@ class MigrationEngine:
     def _rollback_savepoint(connection, connector, name: str) -> None:
         """Roll back to a savepoint using dialect-specific syntax."""
 
-        dialect = connector.dialect
-
-        if dialect == "sqlserver":
+        if connector.dialect == "sqlserver":
             sql = f"ROLLBACK TRANSACTION {name}"
-        elif dialect == "oracle":
+        elif connector.dialect == "oracle":
             sql = f"ROLLBACK TO {name}"
         else:
             sql = f"ROLLBACK TO SAVEPOINT {name}"
@@ -72,11 +70,7 @@ class MigrationEngine:
 
     @staticmethod
     def _release_savepoint(connection, connector, name: str) -> None:
-        """
-        Release a savepoint where supported.
-
-        SQL Server and Oracle do not support RELEASE SAVEPOINT.
-        """
+        """Release a savepoint where supported."""
 
         if connector.dialect in ("sqlserver", "oracle"):
             return
@@ -115,20 +109,46 @@ class MigrationEngine:
     @staticmethod
     def _convert_record(
         connector: DatabaseConnector,
-        record: dict[str, Any],
-        columns: list[str],
+        values: tuple,
     ) -> tuple:
-        """Convert a record into database-compatible values."""
+        """Convert a tuple of source values for the destination."""
 
         return tuple(
-            connector._convert_value(record[column])
-            for column in columns
+            connector._convert_value(value)
+            for value in values
         )
 
-    def _insert_batch(
+    def _prepare_batch(
         self,
-        connection,
+        dataframe: pd.DataFrame,
         connector: DatabaseConnector,
+        start: int,
+        end: int,
+    ) -> list[tuple]:
+        """
+        Convert only the current batch.
+
+        Original DataFrame indices are retained for error reporting.
+        """
+
+        batch_frame = dataframe.iloc[start:end]
+
+        prepared = []
+
+        for row_index, values in zip(
+            batch_frame.index,
+            batch_frame.itertuples(index=False, name=None),
+        ):
+            prepared.append((
+                row_index,
+                self._convert_record(connector, values),
+            ))
+
+        return prepared
+
+    @staticmethod
+    def _insert_batch(
+        connection,
         statement: str,
         records: list[tuple],
     ) -> None:
@@ -156,8 +176,8 @@ class MigrationEngine:
         """
         Retry a failed batch record by record.
 
-        Each record receives its own savepoint, allowing an individual
-        failure to be isolated without aborting the remaining records.
+        Each record receives its own savepoint, allowing individual
+        failures to be isolated without losing valid records.
         """
 
         cursor = connection.cursor()
@@ -230,8 +250,10 @@ class MigrationEngine:
         """
         Migrate a validated DataFrame into a destination table.
 
-        Failed batches are retried individually. Transaction-level
-        failures roll back the migration.
+        Processes source records in bounded batches. Failed batches
+        are retried individually.
+
+        Transaction-level failures roll back the migration.
         """
 
         result = MigrationResult(
@@ -308,43 +330,41 @@ class MigrationEngine:
                 columns,
             )
 
+            total_records = len(dataframe)
+            batch_count = (
+                (total_records + self.batch_size - 1)
+                // self.batch_size
+            )
+
             result.metadata["destination_columns"] = (
                 destination_columns
             )
             result.metadata["source_columns"] = columns
             result.metadata["batch_size"] = self.batch_size
-            result.metadata["batch_count"] = (
-                (len(dataframe) + self.batch_size - 1)
-                // self.batch_size
-            )
+            result.metadata["batch_count"] = batch_count
             result.metadata["failed_batches"] = 0
             result.metadata["individual_retries"] = 0
 
-            # Preserve original DataFrame indices for error reporting.
-            records = [
-                (
-                    row_index,
-                    self._convert_record(
-                        connector,
-                        row.to_dict(),
-                        columns,
-                    ),
-                )
-                for row_index, row in dataframe.iterrows()
-            ]
-
+            # Process bounded batches instead of building a list
+            # containing every source record.
             for batch_number, start in enumerate(
-                range(0, len(records), self.batch_size)
+                range(0, total_records, self.batch_size)
             ):
-                batch = records[
-                    start:start + self.batch_size
-                ]
+                end = min(
+                    start + self.batch_size,
+                    total_records,
+                )
+
+                batch = self._prepare_batch(
+                    dataframe=dataframe,
+                    connector=connector,
+                    start=start,
+                    end=end,
+                )
+
+                result.attempted_records += len(batch)
 
                 savepoint = f"migration_batch_{batch_number}"
-
-                # Count each source record only once, even if its
-                # batch needs to be retried individually.
-                result.attempted_records += len(batch)
 
                 try:
                     self._savepoint(
@@ -355,7 +375,6 @@ class MigrationEngine:
 
                     self._insert_batch(
                         connection,
-                        connector,
                         statement,
                         [values for _, values in batch],
                     )
@@ -401,8 +420,6 @@ class MigrationEngine:
                         batch_number=batch_number,
                     )
 
-            # Read the count before committing so a count failure
-            # can still cause the migration transaction to roll back.
             result.metadata["destination_record_count"] = (
                 connector.get_record_count(
                     connection,
@@ -437,8 +454,7 @@ class MigrationEngine:
 
             result.fail(str(error))
 
-            # A transaction-level failure invalidates every insert
-            # in this transaction, including previously successful ones.
+            # A transaction-level failure invalidates all inserts.
             result.migrated_records = 0
             result.failed_records = result.source_record_count
             result.errors = []
