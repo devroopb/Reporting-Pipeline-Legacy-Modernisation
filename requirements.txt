@@ -10,3 +10,7 @@ pyarrow
 dbfread
 google-genai
 python-dotenv
+psycopg[binary]
+PyMySQL
+pyodbc
+oracledb

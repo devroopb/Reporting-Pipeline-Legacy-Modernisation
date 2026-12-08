@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import re
+from datetime import datetime
+from decimal import Decimal, InvalidOperation
 from typing import Any
 
 import pandas as pd
@@ -28,16 +31,20 @@ class ValidationEngine:
     def __init__(
         self,
         use_ai: bool = True,
-        ai_sample_size: int = 20,
+        ai_sample_size: int = 50,
         minimum_ai_confidence: float = 0.75,
         maximum_rejected_rate: float = 0.05,
     ):
         self.use_ai = use_ai
-        self.ai_sample_size = ai_sample_size
+        self.ai_sample_size = min(max(1, int(ai_sample_size)), 50)
         self.minimum_ai_confidence = minimum_ai_confidence
         self.maximum_rejected_rate = maximum_rejected_rate
 
-    def analyse_with_ai(self, dataframe: pd.DataFrame, specification: dict) -> dict:
+    def analyse_with_ai(
+        self,
+        dataframe: pd.DataFrame,
+        specification: dict,
+    ) -> dict:
         if not self.use_ai:
             return {
                 "status": "disabled",
@@ -80,10 +87,14 @@ class ValidationEngine:
     ) -> dict[str, Any]:
 
         if not isinstance(transformation_result, dict):
-            raise ValidationError("Transformation result must be a dictionary.")
+            raise ValidationError(
+                "Transformation result must be a dictionary."
+            )
 
         if not isinstance(specification, dict):
-            raise ValidationError("Mapping specification must be a dictionary.")
+            raise ValidationError(
+                "Mapping specification must be a dictionary."
+            )
 
         dataframe = transformation_result.get("dataframe")
 
@@ -126,7 +137,14 @@ class ValidationEngine:
         cleaning_log = []
         rejected_indices = set()
 
-        def add_issue(row_index, field, value, message, issue_type, issue_code):
+        def add_issue(
+            row_index,
+            field,
+            value,
+            message,
+            issue_type,
+            issue_code,
+        ):
             issues.append({
                 "row_index": row_index,
                 "field": field,
@@ -139,7 +157,12 @@ class ValidationEngine:
             rejected_indices.add(row_index)
 
         def add_warning(
-            row_index, field, value, message, warning_type, warning_code
+            row_index,
+            field,
+            value,
+            message,
+            warning_type,
+            warning_code,
         ):
             warnings.append({
                 "row_index": row_index,
@@ -152,7 +175,9 @@ class ValidationEngine:
             })
 
         automatic_cleaning_count = self._trim_target_whitespace(
-            data, target_fields, cleaning_log
+            data,
+            target_fields,
+            cleaning_log,
         )
 
         applied_rules = self._apply_approved_ai_rules(
@@ -196,14 +221,16 @@ class ValidationEngine:
                 data, column, field_spec, add_issue, add_warning
             )
 
-        # Retain the first occurrence of duplicate unique-field values.
         for field_spec in target_fields:
             column = self._field_name(field_spec)
 
-            if column and column in data.columns and self._is_unique(field_spec):
+            if (
+                column
+                and column in data.columns
+                and self._is_unique(field_spec)
+            ):
                 self._check_unique_field(data, column, add_issue)
 
-        # Retain the first occurrence of an exact duplicate target record.
         if target_columns and not data.empty:
             duplicate_mask = data.duplicated(
                 subset=target_columns,
@@ -248,6 +275,7 @@ class ValidationEngine:
         valid_records = len(valid_data)
         rejected_records = len(rejected_data)
         accounted_records = valid_records + rejected_records
+
         rejected_rate = (
             rejected_records / total_records if total_records else 0.0
         )
@@ -308,7 +336,12 @@ class ValidationEngine:
     # Automatic whitespace cleaning
     # --------------------------------------------------------------
 
-    def _trim_target_whitespace(self, data, target_fields, cleaning_log):
+    def _trim_target_whitespace(
+        self,
+        data,
+        target_fields,
+        cleaning_log,
+    ):
         cleaned_count = 0
 
         for field_spec in target_fields:
@@ -335,7 +368,6 @@ class ValidationEngine:
             for row_index in data.index[mask]:
                 original = data.at[row_index, column]
                 cleaned = original.strip()
-
                 data.at[row_index, column] = cleaned
 
                 cleaning_log.append({
@@ -356,7 +388,12 @@ class ValidationEngine:
     # --------------------------------------------------------------
 
     def _apply_approved_ai_rules(
-        self, data, target_fields, approved_rules, cleaning_log, add_warning
+        self,
+        data,
+        target_fields,
+        approved_rules,
+        cleaning_log,
+        add_warning,
     ):
         schema = {
             self._field_name(field): field
@@ -381,6 +418,16 @@ class ValidationEngine:
             if not isinstance(parameters, dict):
                 continue
 
+            if not (
+                ptypes.is_object_dtype(data[field])
+                or ptypes.is_string_dtype(data[field])
+            ):
+                continue
+
+            transform = None
+            mask = None
+            requires_object_dtype = False
+
             if rule_type == "placeholder_to_null":
                 if not self._is_nullable(schema[field]):
                     continue
@@ -401,16 +448,9 @@ class ValidationEngine:
                         and value.strip().casefold() in tokens
                     )
                 )
-
                 transform = lambda value: pd.NA
 
             elif rule_type == "case_normalization":
-                if not (
-                    ptypes.is_object_dtype(data[field])
-                    or ptypes.is_string_dtype(data[field])
-                ):
-                    continue
-
                 mode = parameters.get("normalization")
 
                 if mode not in {"lower", "upper", "title"}:
@@ -428,21 +468,198 @@ class ValidationEngine:
                         and value != normalizer(value)
                     )
                 )
-
                 transform = lambda value: (
                     normalizer(value)
                     if isinstance(value, str)
                     else value
                 )
 
+            elif rule_type == "categorical_mapping":
+                mapping = parameters.get("mapping")
+
+                if not isinstance(mapping, dict) or not mapping:
+                    continue
+
+                mask = data[field].map(
+                    lambda value: (
+                        isinstance(value, str)
+                        and value in mapping
+                        and mapping[value] != value
+                    )
+                )
+                transform = lambda value: (
+                    mapping.get(value, value)
+                    if isinstance(value, str)
+                    else value
+                )
+
+            elif rule_type == "date_normalization":
+                input_formats = parameters.get("input_formats")
+                output_format = parameters.get("output_format")
+
+                if (
+                    not isinstance(input_formats, list)
+                    or not input_formats
+                    or not isinstance(output_format, str)
+                ):
+                    continue
+
+                def parse_date(value):
+                    if not isinstance(value, str):
+                        return value
+
+                    for date_format in input_formats:
+                        try:
+                            parsed = datetime.strptime(
+                                value,
+                                date_format,
+                            )
+                            return parsed.strftime(output_format)
+                        except (TypeError, ValueError):
+                            continue
+
+                    return value
+
+                mask = data[field].map(
+                    lambda value: (
+                        isinstance(value, str)
+                        and parse_date(value) != value
+                    )
+                )
+                transform = parse_date
+
+            elif rule_type == "numeric_normalization":
+                decimal_separator = parameters.get(
+                    "decimal_separator"
+                )
+                thousands_separator = parameters.get(
+                    "thousands_separator"
+                )
+                currency_symbols = parameters.get(
+                    "currency_symbols", []
+                )
+
+                # Accept both parameter names for compatibility.
+                parentheses_negative = parameters.get(
+                    "negative_parentheses",
+                    parameters.get("parentheses_negative", False),
+                )
+
+                if (
+                    decimal_separator not in {".", ","}
+                    or thousands_separator not in {".", ",", None}
+                    or decimal_separator == thousands_separator
+                    or not isinstance(currency_symbols, list)
+                    or not all(
+                        isinstance(symbol, str)
+                        for symbol in currency_symbols
+                    )
+                    or not isinstance(parentheses_negative, bool)
+                ):
+                    continue
+
+                def parse_number(value):
+                    if not isinstance(value, str):
+                        return value
+
+                    text = value.strip()
+
+                    if not text:
+                        return value
+
+                    negative = False
+
+                    if (
+                        parentheses_negative
+                        and text.startswith("(")
+                        and text.endswith(")")
+                    ):
+                        negative = True
+                        text = text[1:-1].strip()
+
+                    for symbol in currency_symbols:
+                        if symbol:
+                            text = text.replace(symbol, "")
+
+                    text = re.sub(r"\s+", "", text)
+
+                    if thousands_separator:
+                        text = text.replace(
+                            thousands_separator,
+                            "",
+                        )
+
+                    if decimal_separator != ".":
+                        text = text.replace(
+                            decimal_separator,
+                            ".",
+                        )
+
+                    if not re.fullmatch(
+                        r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)",
+                        text,
+                    ):
+                        return value
+
+                    try:
+                        number = Decimal(text)
+
+                        if negative:
+                            number = -abs(number)
+
+                        if not number.is_finite():
+                            return value
+
+                        if number == number.to_integral_value():
+                            return int(number)
+
+                        return float(number)
+
+                    except (InvalidOperation, ValueError):
+                        return value
+
+                mask = data[field].map(
+                    lambda value: (
+                        isinstance(value, str)
+                        and not isinstance(parse_number(value), str)
+                    )
+                )
+                transform = parse_number
+
+                # Pandas StringDtype rejects numeric assignments.
+                # Convert to object before inserting numeric values.
+                requires_object_dtype = True
+
             else:
+                continue
+
+            if mask is None or transform is None:
                 continue
 
             changed_indices = data.index[mask]
 
+            if len(changed_indices) == 0:
+                continue
+
+            if requires_object_dtype:
+                data[field] = data[field].astype(object)
+
+            changed_count = 0
+
             for row_index in changed_indices:
                 original = data.at[row_index, field]
                 cleaned = transform(original)
+
+                if (
+                    isinstance(cleaned, str)
+                    and isinstance(original, str)
+                    and cleaned == original
+                ):
+                    continue
+
+                if self._is_missing(cleaned) and self._is_missing(original):
+                    continue
+
                 data.at[row_index, field] = cleaned
 
                 cleaning_log.append({
@@ -463,13 +680,16 @@ class ValidationEngine:
                     "AI_CLEANING_APPLIED",
                 )
 
-            applied.append({
-                "id": rule_id,
-                "rule_type": rule_type,
-                "field": field,
-                "name": str(rule.get("name", rule_type)),
-                "changed_records": int(len(changed_indices)),
-            })
+                changed_count += 1
+
+            if changed_count:
+                applied.append({
+                    "id": rule_id,
+                    "rule_type": rule_type,
+                    "field": field,
+                    "name": str(rule.get("name", rule_type)),
+                    "changed_records": changed_count,
+                })
 
         return applied
 
@@ -530,7 +750,12 @@ class ValidationEngine:
             or field_spec.get("is_primary_key", False)
         )
 
-    def _process_transformation_errors(self, errors, dataframe, add_issue):
+    def _process_transformation_errors(
+        self,
+        errors,
+        dataframe,
+        add_issue,
+    ):
         if errors is None:
             return
 
@@ -582,7 +807,13 @@ class ValidationEngine:
                 "TRANSFORMATION_ERROR",
             )
 
-    def _validate_data_type(self, data, column, field_spec, add_issue):
+    def _validate_data_type(
+        self,
+        data,
+        column,
+        field_spec,
+        add_issue,
+    ):
         if not isinstance(field_spec, dict):
             return
 
@@ -654,13 +885,17 @@ class ValidationEngine:
             )
 
     def _run_field_rules(
-        self, data, column, field_spec, add_issue, add_warning
+        self,
+        data,
+        column,
+        field_spec,
+        add_issue,
+        add_warning,
     ):
         if not isinstance(field_spec, dict):
             return
 
         series = data[column]
-
         allowed_values = field_spec.get("allowed_values")
 
         if allowed_values is not None:

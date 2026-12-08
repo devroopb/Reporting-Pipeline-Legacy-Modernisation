@@ -21,7 +21,15 @@ from src.ui.state import (
 )
 
 
-DATA_TYPES = ["String", "Integer", "Float", "Decimal", "Boolean", "Date", "Datetime"]
+DATA_TYPES = [
+    "String",
+    "Integer",
+    "Float",
+    "Decimal",
+    "Boolean",
+    "Date",
+    "Datetime",
+]
 
 
 def scroll_to_continue_button():
@@ -56,7 +64,12 @@ def scroll_to_continue_button():
 
 
 def clean_name(value):
-    return re.sub(r"[^a-zA-Z0-9]+", "_", str(value)).strip("_").lower() or "field"
+    return (
+        re.sub(r"[^a-zA-Z0-9]+", "_", str(value))
+        .strip("_")
+        .lower()
+        or "field"
+    )
 
 
 def infer_type(series):
@@ -82,14 +95,19 @@ def build_default_schema(dataframe, profile):
             "Old column": str(column),
             "New field": clean_name(column),
             "Data type": infer_type(dataframe[column]),
-            "Nullable": columns.get(str(column), {}).get("missing_values", 0) > 0,
+            "Nullable": (
+                columns.get(str(column), {}).get("missing_values", 0) > 0
+            ),
         }
         for column in dataframe.columns
     ])
 
 
 def reset_mapping(dataframe, profile):
-    st.session_state["schema_editor_data"] = build_default_schema(dataframe, profile)
+    st.session_state["schema_editor_data"] = build_default_schema(
+        dataframe,
+        profile,
+    )
     st.session_state["schema_editor_version"] += 1
     st.session_state["mapping_result"] = None
     st.session_state["last_schema_editor_signature"] = None
@@ -109,21 +127,32 @@ def validate_schema(records):
         new_field = row.get("New field")
         data_type = row.get("Data type")
 
-        if pd.isna(old_column) or pd.isna(new_field) or pd.isna(data_type):
-            errors.append(f"Row {index + 1} has missing information.")
+        if (
+            pd.isna(old_column)
+            or pd.isna(new_field)
+            or pd.isna(data_type)
+        ):
+            errors.append(
+                f"Row {index + 1} has missing information."
+            )
             continue
 
         new_field = str(new_field).strip()
 
         if not new_field:
-            errors.append(f"Row {index + 1} needs a new field name.")
+            errors.append(
+                f"Row {index + 1} needs a new field name."
+            )
             continue
 
         if new_field in seen:
-            errors.append(f"Duplicate new field name: {new_field}")
+            errors.append(
+                f"Duplicate new field name: {new_field}"
+            )
             continue
 
         seen.add(new_field)
+
         target_schema.append({
             "name": new_field,
             "data_type": str(data_type).lower(),
@@ -136,14 +165,22 @@ def validate_schema(records):
 def render_schema_mapping(result):
     dataframe = result["dataframe"]
     profile = result["profile"]
-    source_name = result["metadata"].get("source_name", "uploaded_dataset")
+    source_name = result["metadata"].get(
+        "source_name",
+        "uploaded_dataset",
+    )
+
+    st.session_state.setdefault("ai_mapping_running", False)
 
     source_signature = json.dumps([
         (str(column), str(dataframe[column].dtype))
         for column in dataframe.columns
     ])
 
-    if st.session_state.get("schema_source_signature") != source_signature:
+    if (
+        st.session_state.get("schema_source_signature")
+        != source_signature
+    ):
         reset_mapping(dataframe, profile)
         st.session_state["schema_source_signature"] = source_signature
         set_stage_milestone("Schema Mapping", "schema_prepared")
@@ -160,7 +197,10 @@ def render_schema_mapping(result):
         "suggestions with Gemini."
     )
 
-    editor_key = f"schema_mapping_editor_{st.session_state['schema_editor_version']}"
+    editor_key = (
+        f"schema_mapping_editor_"
+        f"{st.session_state['schema_editor_version']}"
+    )
 
     edited_schema = st.data_editor(
         st.session_state["schema_editor_data"],
@@ -201,42 +241,39 @@ def render_schema_mapping(result):
         st.error(error)
 
     if not valid_schema:
-        st.warning("Correct the schema table before continuing.")
+        st.warning(
+            "Correct the schema table before continuing."
+        )
 
-    current_signature = json.dumps(records, sort_keys=True, default=str)
-    previous_signature = st.session_state.get("last_schema_editor_signature")
+    current_signature = json.dumps(
+        records,
+        sort_keys=True,
+        default=str,
+    )
+    previous_signature = st.session_state.get(
+        "last_schema_editor_signature"
+    )
 
-    if previous_signature is not None and previous_signature != current_signature:
+    if (
+        previous_signature is not None
+        and previous_signature != current_signature
+    ):
         invalidate_mapping_approval()
         st.session_state.pop("mapping_specification", None)
 
-    st.session_state["last_schema_editor_signature"] = current_signature
+    st.session_state["last_schema_editor_signature"] = (
+        current_signature
+    )
 
     st.divider()
 
-    automap_col, reset_col = st.columns(2)
+    # Run Gemini when the button callback has set the session-state flag.
+    if st.session_state["ai_mapping_running"]:
 
-    with automap_col:
-        automap_clicked = st.button(
-            "Suggest field names with Gemini",
-            type="primary",
-            use_container_width=True,
-            disabled=not valid_schema,
-        )
-
-    with reset_col:
-        reset_clicked = st.button(
-            "Reset suggestions",
-            use_container_width=True,
-        )
-
-    if reset_clicked:
-        reset_mapping(dataframe, profile)
-        st.rerun()
-
-    if automap_clicked and valid_schema:
         try:
-            with st.spinner("Gemini is analysing your columns and suggesting field names..."):
+            with st.spinner(
+                "Gemini is analysing your columns and suggesting field names..."
+            ):
                 mapping_result = MappingEngine(
                     ai_provider=GeminiMappingProvider()
                 ).suggest_mappings(dataframe, profile)
@@ -250,20 +287,32 @@ def render_schema_mapping(result):
                 {
                     **row,
                     "New field": suggestions.get(
-                        row["Old column"], {}
-                    ).get("target_field", row["New field"]),
+                        row["Old column"],
+                        {},
+                    ).get(
+                        "target_field",
+                        row["New field"],
+                    ),
                 }
                 for row in records
             ]
 
-            st.session_state["schema_editor_data"] = pd.DataFrame(updated_rows)
+            st.session_state["schema_editor_data"] = pd.DataFrame(
+                updated_rows
+            )
             st.session_state["ai_mapping_suggestions"] = mapping_result
             st.session_state["mapping_result"] = None
             st.session_state["schema_editor_version"] += 1
 
             invalidate_mapping_approval()
             st.session_state.pop("mapping_specification", None)
-            set_stage_milestone("Schema Mapping", "suggestions_generated")
+
+            set_stage_milestone(
+                "Schema Mapping",
+                "suggestions_generated",
+            )
+
+            st.session_state["ai_mapping_running"] = False
 
             st.success(
                 f"Gemini suggested {len(suggestions)} field names. "
@@ -272,16 +321,47 @@ def render_schema_mapping(result):
             st.rerun()
 
         except Exception as error:
-            st.error(f"Gemini suggestions unavailable: {error}")
+            st.session_state["ai_mapping_running"] = False
+
+            st.error(
+                f"Gemini suggestions unavailable: {error}"
+            )
             st.info(
                 "You can continue manually. Edit the table and apply "
                 "your mappings without Gemini."
             )
 
-    ai_suggestions = st.session_state.get("ai_mapping_suggestions")
+    else:
+        automap_col, reset_col = st.columns(2)
+
+        with automap_col:
+            st.button(
+                "Suggest field names with Gemini",
+                type="primary",
+                use_container_width=True,
+                disabled=not valid_schema,
+                on_click=lambda: st.session_state.update(
+                    {"ai_mapping_running": True}
+                ),
+                key="suggest_field_names",
+            )
+
+        with reset_col:
+            if st.button(
+                "Reset suggestions",
+                use_container_width=True,
+            ):
+                reset_mapping(dataframe, profile)
+                st.rerun()
+
+    ai_suggestions = st.session_state.get(
+        "ai_mapping_suggestions"
+    )
 
     if ai_suggestions and ai_suggestions.get("mappings"):
-        with st.expander("View AI suggestions and explanations"):
+        with st.expander(
+            "View AI suggestions and explanations"
+        ):
             st.dataframe(
                 pd.DataFrame(ai_suggestions["mappings"]),
                 use_container_width=True,
@@ -300,7 +380,10 @@ def render_schema_mapping(result):
         "Apply & Validate Mapping",
         type="primary",
         use_container_width=True,
-        disabled=not valid_schema,
+        disabled=(
+            not valid_schema
+            or st.session_state["ai_mapping_running"]
+        ),
         key="apply_validate_mapping",
     ):
         try:
@@ -314,7 +397,9 @@ def render_schema_mapping(result):
                 and not pd.isna(row.get("New field"))
             ]
 
-            with st.spinner("Applying mappings and generating specification..."):
+            with st.spinner(
+                "Applying mappings and generating specification..."
+            ):
                 validated = MappingEngine().apply_manual_mapping(
                     dataframe,
                     target_schema,
@@ -330,10 +415,15 @@ def render_schema_mapping(result):
 
             st.session_state["mapping_result"] = validated
             st.session_state["mapping_approved"] = True
-            st.session_state["approved_mapping_schema"] = current_signature
+            st.session_state["approved_mapping_schema"] = (
+                current_signature
+            )
             st.session_state["mapping_specification"] = specification
 
-            set_stage_milestone("Schema Mapping", "mapping_approved")
+            set_stage_milestone(
+                "Schema Mapping",
+                "mapping_approved",
+            )
             request_autoscroll("mapping_actions")
 
             st.success(
@@ -345,14 +435,20 @@ def render_schema_mapping(result):
         except Exception as error:
             invalidate_mapping_approval()
             st.session_state.pop("mapping_specification", None)
-            st.error(f"Mapping validation failed: {error}")
+            st.error(
+                f"Mapping validation failed: {error}"
+            )
 
     mapping_is_approved = (
         st.session_state.get("mapping_approved", False)
-        and st.session_state.get("approved_mapping_schema") == current_signature
+        and st.session_state.get("approved_mapping_schema")
+        == current_signature
     )
 
-    if st.session_state.get("mapping_approved", False) and not mapping_is_approved:
+    if (
+        st.session_state.get("mapping_approved", False)
+        and not mapping_is_approved
+    ):
         st.warning(
             "The mapping table has changed since it was approved. "
             "Apply and validate it again before continuing."
@@ -360,15 +456,23 @@ def render_schema_mapping(result):
 
     specification = (
         st.session_state.get("mapping_specification")
-        if mapping_is_approved else None
+        if mapping_is_approved
+        else None
     )
 
     if mapping_is_approved and specification:
         st.divider()
-        st.success("Mapping approved — specification generated successfully.")
+        st.success(
+            "Mapping approved — specification generated successfully."
+        )
 
-        mapping_result = st.session_state.get("mapping_result") or {}
-        unmapped_columns = mapping_result.get("unmapped_source_columns", [])
+        mapping_result = (
+            st.session_state.get("mapping_result") or {}
+        )
+        unmapped_columns = mapping_result.get(
+            "unmapped_source_columns",
+            [],
+        )
 
         if unmapped_columns:
             with st.expander("View unmapped source columns"):
@@ -409,15 +513,21 @@ def render_schema_mapping(result):
 def render():
     render_header(
         "Schema Mapping",
-        "Define and approve how legacy fields should be represented in the new system.",
+        "Define and approve how legacy fields should be represented "
+        "in the new system.",
         eyebrow="WORKSPACE / 03 SCHEMA MAPPING",
     )
 
     result = st.session_state.get("pipeline_result")
 
     if not result:
-        st.info("Ingest a dataset before defining its target schema.")
-        render_next_stage_button("Go to Ingestion →", "Ingestion")
+        st.info(
+            "Ingest a dataset before defining its target schema."
+        )
+        render_next_stage_button(
+            "Go to Ingestion →",
+            "Ingestion",
+        )
         return
 
     render_schema_mapping(result)

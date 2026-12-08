@@ -1,5 +1,4 @@
-﻿
-from __future__ import annotations
+﻿from __future__ import annotations
 
 import json
 from datetime import datetime, timezone
@@ -123,7 +122,10 @@ def _initialise_working_result(transformation_result):
 
 def _run_ai_analysis(dataframe, specification):
     try:
-        engine = ValidationEngine(use_ai=True)
+        engine = ValidationEngine(
+            use_ai=True,
+            ai_sample_size=50,
+        )
 
         return engine.analyse_with_ai(
             dataframe,
@@ -269,7 +271,34 @@ def _apply_selected_suggestions(selected_rules):
 
         st.session_state["validation_ai_cleaning_log"] = existing_log
 
-    return True
+    applied_rules = updated_result.get("approved_ai_rules", [])
+
+    ai_cleaning_log = (
+        cleaning_log.copy()
+        if cleaning_log is not None
+        else pd.DataFrame()
+    )
+
+    if not ai_cleaning_log.empty and "rule_id" in ai_cleaning_log.columns:
+        ai_cleaning_log = ai_cleaning_log[
+            ai_cleaning_log["rule_id"].astype(str).str.startswith("AI")
+            | ai_cleaning_log["rule_id"].astype(str).isin(
+                [str(rule.get("id", "")) for rule in selected_rules]
+            )
+        ]
+
+    changed_records = (
+        len(ai_cleaning_log)
+        if not ai_cleaning_log.empty
+        else 0
+    )
+
+    return {
+        "applied_rules": applied_rules,
+        "applied_rule_count": len(applied_rules),
+        "changed_records": changed_records,
+        "cleaning_log": ai_cleaning_log,
+    }
 
 
 def _render_gemini_suggestions(analysis, round_number):
@@ -431,7 +460,7 @@ def _render_metrics(dataframe, specification):
     )
 
     row_one[2].metric(
-        "AI Cleaning Rounds",
+        "AI Cleaning Analyses",
         f"{st.session_state.get('validation_ai_round', 0):,}",
     )
 
@@ -560,7 +589,7 @@ def _render_warning_summary(warnings):
             ]
 
             st.dataframe(
-                matching[columns].head(30),
+                matching[columns],
                 use_container_width=True,
                 hide_index=True,
             )
@@ -735,8 +764,6 @@ def render():
         )
         return
 
-    # Detect a new transformation run.
-    # Ordinary Streamlit reruns retain the same DataFrame object.
     source_dataframe_id = id(source_dataframe)
 
     previous_source_id = st.session_state.get(
@@ -766,9 +793,11 @@ def render():
     st.markdown("### AI-Assisted Cleaning")
 
     st.caption(
-        "Gemini reviews a sample of the transformed dataset and suggests "
-        "potential improvements. Select the changes you approve. "
-        "The original transformed dataset is preserved until final validation."
+        "Gemini reviews a sample of the transformed dataset and proposes "
+        "evidence-based normalisation rules for categories, dates, "
+        "numeric and monetary values, and placeholders where safe. "
+        "Review and select the changes you approve. Gemini is not called "
+        "again after applying the suggestions."
     )
 
     analysis = st.session_state.get(
@@ -841,7 +870,7 @@ def render():
 
             with cleaning_col:
                 apply_clicked = st.button(
-                    "AI-Assisted Cleaning + Rerun",
+                    "Apply Approved Suggestions",
                     type="primary",
                     use_container_width=True,
                     disabled=not selected_rules,
@@ -879,47 +908,74 @@ def render():
             if apply_clicked:
                 try:
                     with st.spinner(
-                        "Applying approved changes and requesting another Gemini review..."
+                        "Applying all approved AI cleaning suggestions..."
                     ):
-                        _apply_selected_suggestions(selected_rules)
-
-                        updated_dataframe = st.session_state[
-                            "validation_working_result"
-                        ]["dataframe"]
-
-                        _clear_rule_approvals(
-                            analysis,
-                            current_round,
+                        application_result = (
+                            _apply_selected_suggestions(selected_rules)
                         )
 
-                        refreshed_analysis = _run_ai_analysis(
-                            updated_dataframe,
-                            specification,
+                    applied_rule_count = application_result[
+                        "applied_rule_count"
+                    ]
+                    changed_records = application_result[
+                        "changed_records"
+                    ]
+
+                    _clear_rule_approvals(
+                        analysis,
+                        current_round,
+                    )
+
+                    if applied_rule_count and changed_records:
+                        assessment = (
+                            f"Successfully applied {applied_rule_count} "
+                            "approved cleaning rules. The dataset is "
+                            "ready for deterministic validation."
+                        )
+                    elif applied_rule_count:
+                        assessment = (
+                            f"Successfully applied {applied_rule_count} "
+                            "approved cleaning rules. The dataset is "
+                            "ready for deterministic validation."
+                        )
+                    else:
+                        assessment = (
+                            "The selected suggestions did not produce "
+                            "any changes. The dataset is ready for "
+                            "deterministic validation."
                         )
 
-                        _record_completed_analysis(
-                            refreshed_analysis
-                        )
+                    st.session_state["validation_ai_analysis"] = {
+                        "status": "completed",
+                        "dataset_assessment": assessment,
+                        "rules": [],
+                        "observations": analysis.get(
+                            "observations",
+                            [],
+                        ),
+                        "rule_count": 0,
+                        "cleaning_applied": bool(applied_rule_count),
+                        "applied_rule_count": applied_rule_count,
+                        "changed_record_count": changed_records,
+                        "applied_rules": application_result[
+                            "applied_rules"
+                        ],
+                    }
 
-                        st.session_state["validation_ai_analysis"] = (
-                            refreshed_analysis
-                        )
+                    st.session_state["validation_ai_skipped"] = False
 
-                        st.session_state["validation_ai_skipped"] = False
-                        st.session_state["validation_ai_retry_count"] = 0
+                    st.session_state.pop(
+                        "validation_result",
+                        None,
+                    )
 
-                        st.session_state.pop(
-                            "validation_result",
-                            None,
-                        )
+                    st.session_state.pop(
+                        "validation_saved_files",
+                        None,
+                    )
 
-                        st.session_state.pop(
-                            "validation_saved_files",
-                            None,
-                        )
-
-                        request_autoscroll("validation_suggestions")
-                        st.rerun()
+                    request_autoscroll("validation_suggestions")
+                    st.rerun()
 
                 except Exception as error:
                     st.error(
@@ -930,10 +986,35 @@ def render():
             analysis.get("status") == "completed"
             and not analysis.get("rules")
         ):
-            st.success(
-                "Gemini found no further cleaning suggestions. "
-                "The dataset is ready for final validation."
-            )
+            if analysis.get("cleaning_applied"):
+                st.success(
+                    f"Successfully applied "
+                    f"{analysis.get('applied_rule_count', 0)} "
+                    "approved cleaning rules."
+                )
+
+            elif analysis.get("applied_rule_count", 0):
+                st.info(
+                    analysis.get(
+                        "dataset_assessment",
+                        "Approved rules were processed without changing values.",
+                    )
+                )
+
+            else:
+                observations = analysis.get("observations", [])
+
+                if observations:
+                    st.warning(
+                        "Gemini identified data-quality concerns, but did "
+                        "not produce any safely applicable cleaning rules. "
+                        "No AI-assisted changes have been applied."
+                    )
+                else:
+                    st.info(
+                        "Gemini did not identify any supported cleaning "
+                        "rules. No AI-assisted changes have been applied."
+                    )
 
         elif analysis.get("status") == "unavailable":
             retry_col, skip_col = st.columns(2)
@@ -1003,8 +1084,13 @@ def render():
         "duplicate and reconciliation checks on the reviewed dataset."
     )
 
+    analysis = st.session_state.get(
+        "validation_ai_analysis"
+    )
+
     ai_finished = (
-        analysis.get("status") == "completed"
+        analysis is not None
+        and analysis.get("status") == "completed"
         and not analysis.get("rules")
     )
 
@@ -1013,10 +1099,7 @@ def render():
         False,
     )
 
-    can_validate = (
-        ai_finished
-        or ai_skipped
-    )
+    can_validate = ai_finished or ai_skipped
 
     if st.button(
         "Run Data Validation",
@@ -1090,8 +1173,6 @@ def render():
                 updated_transformation_result
             )
 
-            # Keep the tracker aligned with the DataFrame written back
-            # by validation so the next Streamlit rerun does not reset it.
             st.session_state["validation_source_dataframe_id"] = id(
                 updated_transformation_result["dataframe"]
             )
