@@ -97,7 +97,7 @@ Additional datasets can be used to exercise the platform's schema-agnostic proce
 | File ingestion | OpenPyXL, xlrd, PyArrow, dbfread |
 | Application interface | Streamlit |
 | Visualisation | Plotly |
-| Configuration | PyYAML, python-dotenv |
+| Configuration | JSON | python-dotenv |
 | AI integration | Google Gen AI SDK |
 | Testing | Pytest |
 
